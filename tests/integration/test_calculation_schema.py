@@ -97,3 +97,41 @@ def test_calculation_response_valid():
     assert calc_response.type == "subtraction"
     assert calc_response.inputs == [20, 5]
     assert calc_response.result == 15.5
+
+
+
+# ==============================================================================
+# Additional Validation Tests for 100% Coverage
+# ==============================================================================
+
+
+
+
+def test_calculation_update_single_input_validation():
+    """Test that CalculationUpdate rejects single input (lines 131-132)"""
+    data = {
+        "inputs": [10]  # Only one input - should fail!
+    }
+    
+    with pytest.raises(ValidationError) as exc_info:
+        CalculationUpdate(**data)
+    
+    error_message = str(exc_info.value).lower()
+    assert "at least two" in error_message or "min_length" in error_message
+
+
+def test_calculation_update_empty_inputs():
+    """Test that CalculationUpdate rejects empty inputs list"""
+    data = {
+        "inputs": []  # Empty list - should fail!
+    }
+    
+    with pytest.raises(ValidationError) as exc_info:
+        CalculationUpdate(**data)
+    
+    error_message = str(exc_info.value).lower()
+    assert "at least" in error_message or "min" in error_message
+
+
+
+

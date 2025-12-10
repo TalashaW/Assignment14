@@ -12,11 +12,28 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.models.user import User
-from tests.conftest import create_fake_user, managed_db_session
+from contextlib import contextmanager
+from tests.conftest import create_fake_user
+
 
 # Use the logger configured in conftest.py
 logger = logging.getLogger(__name__)
 
+@contextmanager
+def managed_db_session():
+    """
+    Context manager for database sessions - for demonstration purposes.
+    """
+    from tests.conftest import TestingSessionLocal
+    session = TestingSessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 # ======================================================================================
 # Basic Connection & Session Tests
 # ======================================================================================
@@ -324,4 +341,189 @@ def test_error_handling():
         with managed_db_session() as session:
             session.execute(text("INVALID SQL"))
     assert "INVALID SQL" in str(exc_info.value)
+
+# ======================================================================================
+# User.update() Method Tests
+# ======================================================================================
+
+def test_user_update_method(db_session, test_user):
+    """
+    Test User.update() method to cover.
+
+    """
+    original_email = test_user.email
+    original_first_name = test_user.first_name
+    original_updated_at = test_user.updated_at
+    
+    # Call the update method with multiple attributes
+    result = test_user.update(
+        email="updated@example.com",
+        first_name="UpdatedName",
+        last_name="UpdatedLastName"
+    )
+    
+    db_session.commit()
+    db_session.refresh(test_user)
+    
+    # Verify all updates were applied
+    assert test_user.email == "updated@example.com"
+    assert test_user.first_name == "UpdatedName"
+    assert test_user.last_name == "UpdatedLastName"
+    
+    # Verify updated_at was refreshed
+    assert test_user.updated_at > original_updated_at
+    
+    # Verify method returns self
+    assert result is test_user
+    
+    logger.info("User.update() method test passed.")
+
+
+def test_user_update_empty_kwargs(db_session, test_user):
+    """Test update() with no parameters - should still update updated_at"""
+    original_updated_at = test_user.updated_at
+    original_email = test_user.email
+    
+    # Call update with no parameters - the for loop executes 0 times
+    result = test_user.update()
+    
+    db_session.commit()
+    db_session.refresh(test_user)
+    
+    # updated_at should still be refreshed
+    assert test_user.updated_at > original_updated_at
+    
+    # Other fields should be unchanged
+    assert test_user.email == original_email
+    
+    # Should still return self
+    assert result is test_user
+
+
+def test_user_update_returns_self(db_session, test_user):
+    """Verify that update() returns the user instance"""
+    result = test_user.update(first_name="Chained")
+    
+    # Should return the same instance
+    assert result is test_user
+    assert id(result) == id(test_user)
+    
+    # Can chain operations
+    result2 = result.update(last_name="Operations")
+    assert result2 is test_user
+    assert test_user.last_name == "Operations"
+
+# ======================================================================================
+# hashed_password Property Test
+# ======================================================================================
+
+def test_hashed_password_property(db_session, test_user):
+    """
+    Test the hashed_password property getter.
+    
+
+    
+    The @property decorator makes hashed_password act like an attribute,
+    but it actually calls a method that returns self.password.
+    """
+    # The hashed_password property should return the same value as password
+    assert test_user.hashed_password == test_user.password
+    
+    # They should be the exact same object
+    assert test_user.hashed_password is test_user.password
+    
+    # Verify it's actually a hashed password (not plaintext)
+    assert len(test_user.hashed_password) > 20  # Hashed passwords are long
+    assert test_user.hashed_password != "password123"  # Not plaintext
+    
+    logger.info("hashed_password property test passed")
+
+
+def test_hashed_password_property_after_update(db_session, test_user):
+    """Verify hashed_password property works after password updates"""
+    original_password = test_user.password
+    
+    # Update the password directly
+    new_hashed = User.hash_password("NewPassword123")
+    test_user.password = new_hashed
+    
+    db_session.commit()
+    db_session.refresh(test_user)
+    
+    # hashed_password property should return the new password
+    assert test_user.hashed_password == new_hashed
+    assert test_user.hashed_password != original_password
+
+# ======================================================================================
+# verify_password Method Tests
+# ======================================================================================
+
+def test_verify_password_correct(db_session):
+    """
+    Test User.verify_password() with correct password.
+    
+    """
+    plain_password = "MySecurePassword123"
+    hashed = User.hash_password(plain_password)
+    
+    user = User(
+        first_name="Verify",
+        last_name="Test",
+        email="verify@test.com",
+        username="verifyuser",
+        password=hashed
+    )
+    
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    
+    # Test with correct password - this calls verify_password method
+    assert user.verify_password(plain_password) is True
+    logger.info("verify_password with correct password - passed")
+
+
+def test_verify_password_incorrect(db_session):
+    """Test User.verify_password() with incorrect password"""
+    plain_password = "CorrectPassword123"
+    hashed = User.hash_password(plain_password)
+    
+    user = User(
+        first_name="Wrong",
+        last_name="Password",
+        email="wrong@test.com",
+        username="wrongpassuser",
+        password=hashed
+    )
+    
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    
+    # Test with incorrect password
+    assert user.verify_password("WrongPassword456") is False
+    logger.info("verify_password with incorrect password - passed")
+
+
+def test_verify_password_case_sensitive(db_session):
+    """Test that password verification is case-sensitive"""
+    plain_password = "CaseSensitive123"
+    hashed = User.hash_password(plain_password)
+    
+    user = User(
+        first_name="Case",
+        last_name="Sensitive",
+        email="case@test.com",
+        username="caseuser",
+        password=hashed
+    )
+    
+    db_session.add(user)
+    db_session.commit()
+    
+    # Correct case
+    assert user.verify_password("CaseSensitive123") is True
+    
+    # Wrong case
+    assert user.verify_password("casesensitive123") is False
 

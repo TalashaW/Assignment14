@@ -53,3 +53,71 @@ def test_get_sessionmaker(mock_settings):
     engine = database.get_engine()
     SessionLocal = database.get_sessionmaker(engine)
     assert isinstance(SessionLocal, sessionmaker)
+
+def test_get_db_yields_session(mock_settings):
+    """Test that get_db yields a valid database session."""
+    database = reload_database_module()
+    
+    # Get the generator
+    db_generator = database.get_db()
+    
+    # Get the session from the generator
+    db_session = next(db_generator)
+    
+    # Verify it's a Session
+    assert isinstance(db_session, Session)
+    
+    # Clean up (trigger the finally block)
+    try:
+        next(db_generator)
+    except StopIteration:
+        pass  # Expected - generator is exhausted
+
+
+def test_get_db_closes_session(mock_settings):
+    """Test that get_db closes the session in the finally block."""
+    database = reload_database_module()
+    
+    # Mock SessionLocal to track close() calls
+    mock_session = MagicMock()
+    
+    with patch.object(database, 'SessionLocal', return_value=mock_session):
+        db_generator = database.get_db()
+        
+        # Get the session
+        db_session = next(db_generator)
+        
+        # close() should NOT be called yet
+        mock_session.close.assert_not_called()
+        
+        # Exhaust the generator (triggers finally block)
+        try:
+            next(db_generator)
+        except StopIteration:
+            pass
+        
+        # Now close() should have been called
+        mock_session.close.assert_called_once()
+
+
+def test_get_db_closes_on_exception(mock_settings):
+    """Test that get_db closes session even if an exception occurs."""
+    database = reload_database_module()
+    
+    # Mock SessionLocal
+    mock_session = MagicMock()
+    
+    with patch.object(database, 'SessionLocal', return_value=mock_session):
+        db_generator = database.get_db()
+        
+        # Get the session
+        db_session = next(db_generator)
+        
+        # Simulate an exception by throwing into the generator
+        try:
+            db_generator.throw(Exception("Test exception"))
+        except Exception:
+            pass
+        
+        # close() should still have been called (finally block)
+        mock_session.close.assert_called_once()

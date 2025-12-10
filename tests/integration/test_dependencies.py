@@ -103,3 +103,76 @@ def test_get_current_active_user_inactive(mock_verify_token):
 
     assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
     assert exc_info.value.detail == "Inactive user"
+
+def test_get_current_user_minimal_payload_with_sub(mock_verify_token):
+    """Test the branch where token_data is a dict with only 'sub' key"""
+    user_id = uuid4()
+    mock_verify_token.return_value = {"sub": user_id}
+
+    user_response = get_current_user(token="validtoken")
+
+    assert isinstance(user_response, UserResponse)
+    assert user_response.id == user_id
+    assert user_response.username == "unknown"
+    assert user_response.email == "unknown@example.com"
+    assert user_response.first_name == "Unknown"
+    assert user_response.last_name == "User"
+    assert user_response.is_active is True
+    assert user_response.is_verified is False
+
+    mock_verify_token.assert_called_once_with("validtoken")
+
+# NEW TEST: Test get_current_user with UUID directly
+def test_get_current_user_uuid_payload(mock_verify_token):
+    """Test the branch where token_data is directly a UUID"""
+    user_id = uuid4()
+    mock_verify_token.return_value = user_id
+
+    user_response = get_current_user(token="validtoken")
+
+    assert isinstance(user_response, UserResponse)
+    assert user_response.id == user_id
+    assert user_response.username == "unknown"
+    assert user_response.email == "unknown@example.com"
+    assert user_response.first_name == "Unknown"
+    assert user_response.last_name == "User"
+    assert user_response.is_active is True
+    assert user_response.is_verified is False
+
+    mock_verify_token.assert_called_once_with("validtoken")
+
+# NEW TEST: Test get_current_user with unsupported token_data type
+def test_get_current_user_unsupported_token_type(mock_verify_token):
+    """Test the else branch where token_data is neither dict nor UUID"""
+    # Return something unexpected like a string or list
+    mock_verify_token.return_value = "some_string"
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_current_user(token="validtoken")
+
+    assert exc_info.value.status_code == status.HTTP_401_UNAUTHORIZED
+    assert exc_info.value.detail == "Could not validate credentials"
+
+    mock_verify_token.assert_called_once_with("validtoken")
+
+# Test get_current_active_user with an active user
+def test_get_current_active_user_active(mock_verify_token):
+    mock_verify_token.return_value = sample_user_data
+
+    current_user = get_current_user(token="validtoken")
+    active_user = get_current_active_user(current_user=current_user)
+
+    assert isinstance(active_user, UserResponse)
+    assert active_user.is_active is True
+
+# Test get_current_active_user with an inactive user
+def test_get_current_active_user_inactive(mock_verify_token):
+    mock_verify_token.return_value = inactive_user_data
+
+    current_user = get_current_user(token="validtoken")
+
+    with pytest.raises(HTTPException) as exc_info:
+        get_current_active_user(current_user=current_user)
+
+    assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert exc_info.value.detail == "Inactive user"

@@ -1,3 +1,4 @@
+from playwright.sync_api import expect
 from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
@@ -318,3 +319,283 @@ def test_model_division():
     with pytest.raises(ValueError):
         calc_zero = Calculation.create("division", dummy_user_id, [100, 0])
         calc_zero.get_result()
+
+# ==============================================================================
+# Playwright UI Tests (BREAD Operations)
+# ==============================================================================
+
+def test_ui_user_registration(page, fastapi_server):
+    """E2E: Test user registration via UI"""
+    page.goto(f"{fastapi_server}register")
+    
+    unique_id = str(uuid4())[:8]
+    page.fill("#username", f"testuser_{unique_id}")
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", "TestPass123!")
+    page.fill("#confirm_password", "TestPass123!")
+    
+    page.click("button[type='submit']")
+    page.wait_for_url("**/login**", timeout=5000)
+
+
+def test_ui_user_login(page, fastapi_server):
+    """E2E: Test user login via UI"""
+    # First register
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/login**", timeout=5000)
+    
+    # Now login
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard", timeout=5000)
+    
+    # Verify on dashboard
+    from playwright.sync_api import expect
+    expect(page.locator("#layoutLogoutBtn")).to_be_visible()
+
+
+def test_ui_create_calculation_addition(page, fastapi_server):
+    """E2E: Test creating addition calculation via UI"""
+    # Setup: register and login
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard", timeout=5000)
+    
+    # Create calculation
+    page.select_option("#calcType", "addition")
+    page.fill("#calcInputs", "5, 10, 15")
+    page.click("#calculationForm button[type='submit']")
+    
+    # Wait for success
+    page.wait_for_selector("#successAlert:not(.hidden)", timeout=5000)
+    
+    # Verify result in table
+    from playwright.sync_api import expect
+    expect(page.locator("table tbody")).to_contain_text("30")
+
+
+def test_ui_view_calculation(page, fastapi_server):
+    """E2E: Test viewing calculation details via UI"""
+    # Setup: register, login, create calculation
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard")
+    
+    # Create calculation
+    page.select_option("#calcType", "multiplication")
+    page.fill("#calcInputs", "3, 4")
+    page.click("#calculationForm button[type='submit']")
+    page.wait_for_selector("#successAlert:not(.hidden)", timeout=5000)
+    
+    # Click View button
+    page.click("table tbody tr:first-child a:has-text('View')")
+    page.wait_for_url("**/dashboard/view/**", timeout=5000)
+    
+    # Verify details
+    from playwright.sync_api import expect
+    expect(page.locator("#calcDetails")).to_contain_text("multiplication")
+    expect(page.locator("#calcDetails")).to_contain_text("12")
+
+
+def test_ui_edit_calculation(page, fastapi_server):
+    """E2E: Test editing calculation via UI"""
+    # Setup: register, login, create calculation
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard")
+    
+    # Create calculation
+    page.select_option("#calcType", "addition")
+    page.fill("#calcInputs", "1, 2")
+    page.click("#calculationForm button[type='submit']")
+    page.wait_for_selector("#successAlert:not(.hidden)", timeout=5000)
+    
+    # Click Edit button
+    page.click("table tbody tr:first-child a:has-text('Edit')")
+    page.wait_for_url("**/dashboard/edit/**", timeout=5000)
+    
+    # Change inputs
+    page.fill("#calcInputs", "10, 20")
+    page.click("#editCalculationForm button[type='submit']")
+    
+    # Should redirect to view page
+    page.wait_for_url("**/dashboard/view/**", timeout=5000)
+    
+    # Verify updated result
+    from playwright.sync_api import expect
+    expect(page.locator("#calcDetails")).to_contain_text("30")
+
+
+def test_ui_delete_calculation(page, fastapi_server):
+    """E2E: Test deleting calculation via UI"""
+    # Setup: register, login, create calculation
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard")
+    
+    # Create calculation
+    page.select_option("#calcType", "addition")
+    page.fill("#calcInputs", "99, 1")
+    page.click("#calculationForm button[type='submit']")
+    page.wait_for_selector("#successAlert:not(.hidden)", timeout=5000)
+    
+    # Set up dialog handler
+    page.on("dialog", lambda dialog: dialog.accept())
+    
+    # Click delete
+    page.click("table tbody tr:first-child button:has-text('Delete')")
+    
+    # Wait a moment for deletion
+    page.wait_for_timeout(1000)
+
+
+def test_ui_invalid_inputs_negative(page, fastapi_server):
+    """E2E NEGATIVE: Test invalid inputs show error"""
+    # Setup: register and login
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard")
+    
+    # Try invalid inputs
+    page.select_option("#calcType", "addition")
+    page.fill("#calcInputs", "abc, def")  # Invalid
+    page.click("#calculationForm button[type='submit']")
+    
+    # Should show error
+    page.wait_for_selector("#errorAlert:not(.hidden)", timeout=5000)
+    from playwright.sync_api import expect
+    expect(page.locator("#errorAlert")).to_be_visible()
+
+
+def test_ui_division_by_zero_negative(page, fastapi_server):
+    """E2E NEGATIVE: Test division by zero shows error"""
+    # Setup: register and login
+    unique_id = str(uuid4())[:8]
+    username = f"testuser_{unique_id}"
+    password = "TestPass123!"
+    
+    # Register
+    page.goto(f"{fastapi_server}register")
+    page.fill("#username", username)
+    page.fill("#email", f"test_{unique_id}@example.com")
+    page.fill("#first_name", "Test")
+    page.fill("#last_name", "User")
+    page.fill("#password", password)
+    page.fill("#confirm_password", password)
+    page.click("button[type='submit']")
+    
+    # Login
+    page.wait_for_url("**/login**")
+    page.fill("#username", username)
+    page.fill("#password", password)
+    page.click("button[type='submit']")
+    page.wait_for_url("**/dashboard")
+    
+    # Try division by zero
+    page.select_option("#calcType", "division")
+    page.fill("#calcInputs", "10, 0")
+    page.click("#calculationForm button[type='submit']")
+    
+    # Should show error
+    page.wait_for_selector("#errorAlert:not(.hidden)", timeout=5000)
+    from playwright.sync_api import expect
+    expect(page.locator("#errorMessage")).to_contain_text("zero")
