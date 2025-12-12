@@ -45,7 +45,7 @@ def create_fake_user() -> Dict[str, str]:
         "last_name": fake.last_name(),
         "email": fake.unique.email(),
         "username": fake.unique.user_name(),
-        "password": fake.password(length=12)
+        "password": fake.password(length=8)
     }
 
 @contextmanager
@@ -135,9 +135,13 @@ def fake_user_data() -> Dict[str, str]:
 @pytest.fixture
 def test_user(db_session: Session) -> User:
     """
-    Create and return a single test user in the database.
+    Create and return a single test user in the database with properly hashed password.
     """
     user_data = create_fake_user()
+    # Hash the password before creating the user
+    plain_password = user_data.pop('password')
+    user_data['password'] = User.hash_password(plain_password)
+    
     user = User(**user_data)
     db_session.add(user)
     db_session.commit()

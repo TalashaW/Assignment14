@@ -2,8 +2,10 @@
 
 import pytest
 from uuid import UUID
+from jose import jwt
 import pydantic_core
 from sqlalchemy.exc import IntegrityError
+from app.core.config import settings
 from app.models.user import User
 
 def test_password_hashing(db_session, fake_user_data):
@@ -194,3 +196,184 @@ def test_missing_password_registration(db_session):
     # Adjust the expected error message
     with pytest.raises(ValueError, match="Password must be at least 6 characters long"):
         User.register(db_session, test_data)
+
+def test_user_init_with_hashed_password(db_session):
+    """
+    Test User.__init__ with hashed_password kwarg (line 109).
+    
+    This tests the special handling in __init__ where 'hashed_password' 
+    is renamed to 'password' internally.
+    """
+    # Create a hashed password
+    plain_password = "TestPassword123"
+    hashed = User.hash_password(plain_password)
+    
+    # Use hashed_password kwarg instead of password
+    user = User(
+        first_name="Init",
+        last_name="Test",
+        email="init.test@example.com",
+        username="inittest",
+        hashed_password=hashed  # This triggers line 109
+    )
+    
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    
+    # Verify the password was set correctly
+    assert user.password == hashed
+    assert user.verify_password(plain_password) is True
+    assert "hashed_password" not in user.__dict__  # Should not exist as attribute
+
+
+def test_verify_token_missing_sub_claim():
+    """
+    Test User.verify_token with a token missing 'sub' claim (line 221).
+    
+    This tests the case where a valid JWT token is provided but it 
+    doesn't contain the 'sub' (subject) claim.
+    """
+    # Create a JWT token without a 'sub' claim
+    payload = {
+        "some_other_claim": "value",
+        "iat": 1234567890
+        # Note: No "sub" field
+    }
+    
+    token = jwt.encode(
+        payload, 
+        settings.JWT_SECRET_KEY, 
+        algorithm=settings.ALGORITHM
+    )
+    
+    # Verify token should return None because there's no 'sub' claim
+    result = User.verify_token(token)
+    assert result is None  # This tests line 221
+
+
+def test_verify_token_sub_none():
+    """
+    Test User.verify_token when 'sub' claim exists but is None.
+    
+    This is another edge case for line 221 where sub explicitly equals None.
+    """
+    # Create a token with sub = None
+    payload = {
+        "sub": None  # Explicitly None
+    }
+    
+    token = jwt.encode(
+        payload, 
+        settings.JWT_SECRET_KEY, 
+        algorithm=settings.ALGORITHM
+    )
+    
+    result = User.verify_token(token)
+    assert result is None  # This also tests line 221
+
+def test_verify_token_invalid_uuid_format():
+    """
+    Test User.verify_token with a 'sub' that cannot be converted to UUID (line 221).
+    
+    This tests the case where 'sub' exists but is not a valid UUID string,
+    causing uuid.UUID() to raise ValueError, which triggers line 221.
+    """
+    # Create a token with an invalid UUID string in 'sub'
+    payload = {
+        "sub": "not-a-valid-uuid-string"  # This will fail UUID conversion
+    }
+    
+    token = jwt.encode(
+        payload, 
+        settings.JWT_SECRET_KEY, 
+        algorithm=settings.ALGORITHM
+    )
+    
+    # This should trigger the ValueError in uuid.UUID() conversion
+    # and return None at line 221
+    result = User.verify_token(token)
+    assert result is None
+
+
+def test_verify_token_numeric_sub():
+    """
+    Test User.verify_token with a numeric 'sub' (line 221).
+    
+    This tests another case where 'sub' exists but is the wrong type
+    (integer instead of string), causing TypeError in uuid.UUID().
+    """
+    # Create a token with a number as 'sub'
+    payload = {
+        "sub": 12345  # Integer instead of UUID string
+    }
+    
+    token = jwt.encode(
+        payload, 
+        settings.JWT_SECRET_KEY, 
+        algorithm=settings.ALGORITHM
+    )
+    
+    # This should trigger TypeError in uuid.UUID() conversion
+    # and return None at line 221
+    result = User.verify_token(token)
+    assert result is None
+
+# Add these tests to test_user_auth.py
+
+def test_authenticate_nonexistent_user(db_session):
+    """
+    Test authentication with a username that doesn't exist (line 221).
+    
+    This triggers the 'if not user' part of the condition on line 221,
+    where no user is found in the database.
+    """
+    # Try to authenticate with a username that doesn't exist
+    result = User.authenticate(
+        db_session,
+        "nonexistent_username",
+        "SomePassword123"
+    )
+    
+    # Should return None because user doesn't exist
+    assert result is None
+
+
+def test_authenticate_wrong_password(db_session, fake_user_data):
+    """
+    Test authentication with wrong password (line 221).
+    
+    This triggers the 'not user.verify_password(password)' part of line 221,
+    where the user exists but the password is incorrect.
+    """
+    # Register a user with a known password
+    fake_user_data['password'] = "CorrectPassword123"
+    user = User.register(db_session, fake_user_data)
+    db_session.commit()
+    
+    # Try to authenticate with wrong password
+    result = User.authenticate(
+        db_session,
+        fake_user_data['username'],
+        "WrongPassword456"  # Wrong password
+    )
+    
+    # Should return None because password is wrong
+    assert result is None
+
+
+def test_authenticate_nonexistent_email(db_session):
+    """
+    Test authentication with an email that doesn't exist (line 221).
+    
+    This covers authentication via email (not username) when user doesn't exist.
+    """
+    # Try to authenticate with an email that doesn't exist
+    result = User.authenticate(
+        db_session,
+        "nonexistent@example.com",  # Using email format
+        "SomePassword123"
+    )
+    
+    # Should return None because user doesn't exist
+    assert result is None  
