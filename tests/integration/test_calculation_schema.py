@@ -101,11 +101,8 @@ def test_calculation_response_valid():
 
 
 # ==============================================================================
-# Additional Validation Tests for 100% Coverage
+# Additional Validation Tests
 # ==============================================================================
-
-
-
 
 def test_calculation_update_single_input_validation():
     """
