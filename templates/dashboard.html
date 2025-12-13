@@ -444,6 +444,7 @@ document.addEventListener('DOMContentLoaded', function() {
         body: JSON.stringify(newCalc)
       });
       
+      // First check if response is ok
       if (!response.ok) {
         if (response.status === 401) {
           localStorage.clear();
@@ -451,8 +452,36 @@ document.addEventListener('DOMContentLoaded', function() {
           return;
         }
         
-        const errorData = await response.json();
-        throw new Error(errorData.detail || 'Failed to create calculation');
+        // Parse the error response properly
+        let errorData;
+        try {
+          errorData = await response.json();
+        } catch (parseError) {
+          throw new Error('Failed to create calculation');
+        }
+        
+        // Extract the error message from the response
+        let errorMessage = 'Failed to create calculation';
+        
+        if (errorData.detail) {
+          // Handle Pydantic validation errors (array format)
+          if (Array.isArray(errorData.detail)) {
+            // Extract message from first error
+            const firstError = errorData.detail[0];
+            if (firstError) {
+              errorMessage = firstError.msg || firstError.message || errorMessage;
+            }
+          } else if (typeof errorData.detail === 'string') {
+            // Handle simple string errors
+            errorMessage = errorData.detail;
+          } else if (typeof errorData.detail === 'object') {
+            // Handle object errors
+            errorMessage = errorData.detail.message || errorData.detail.msg || JSON.stringify(errorData.detail);
+          }
+        }
+        
+        // Make sure error is thrown so it gets caught below
+        throw new Error(errorMessage);
       }
       
       // Get the created calculation data

@@ -460,7 +460,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // Check for division by zero
     if (calcTypeInput.value === 'division' && newInputs.some((value, index) => index > 0 && value === 0)) {
-      showError('Division by zero is not allowed.');
+      showError('Cannot divide by zero.');
       return;
     }
 

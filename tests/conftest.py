@@ -2,6 +2,8 @@ import socket
 import subprocess
 import time
 import logging
+import os
+import signal
 from typing import Generator, Dict, List
 from contextlib import contextmanager
 
@@ -72,11 +74,14 @@ def wait_for_server(url: str, timeout: int = 30) -> bool:
     start_time = time.time()
     while (time.time() - start_time) < timeout:
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=5)
             if response.status_code == 200:
+                logger.info(f"Server is ready at {url}")
                 return True
-        except requests.exceptions.ConnectionError:
-            time.sleep(1)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            logger.debug(f"Waiting for server... ({e.__class__.__name__})")
+            time.sleep(0.5)
+    logger.error(f"Server failed to become ready at {url} after {timeout}s")
     return False
 
 class ServerStartupError(Exception):
@@ -93,6 +98,20 @@ def setup_test_database(request):
     unless --preserve-db is provided.
     """
     logger.info("Setting up test database...")
+    
+    # Close any existing connections
+    test_engine.dispose()
+    
+    # Remove existing database file if it exists (for SQLite)
+    if settings.DATABASE_URL.startswith("sqlite"):
+        db_path = settings.DATABASE_URL.replace("sqlite:///", "")
+        if os.path.exists(db_path):
+            try:
+                os.remove(db_path)
+                logger.info(f"Removed existing database file: {db_path}")
+            except Exception as e:
+                logger.warning(f"Could not remove database file: {e}")
+    
     try:
         Base.metadata.drop_all(bind=test_engine)
         Base.metadata.create_all(bind=test_engine)
@@ -104,9 +123,22 @@ def setup_test_database(request):
 
     yield  # Tests run after this
 
+    # Cleanup
+    test_engine.dispose()
+    
     if not request.config.getoption("--preserve-db"):
         logger.info("Dropping test database tables...")
-        drop_db()
+        try:
+            drop_db()
+            # Remove database file for SQLite
+            if settings.DATABASE_URL.startswith("sqlite"):
+                db_path = settings.DATABASE_URL.replace("sqlite:///", "")
+                if os.path.exists(db_path):
+                    time.sleep(0.5)  # Brief delay to ensure file is released
+                    os.remove(db_path)
+                    logger.info(f"Removed database file: {db_path}")
+        except Exception as e:
+            logger.warning(f"Error during database cleanup: {e}")
 
 @pytest.fixture
 def db_session() -> Generator[Session, None, None]:
@@ -169,6 +201,7 @@ def find_available_port() -> int:
     """Find an available port for the test server by binding to port 0."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(('', 0))
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         return s.getsockname()[1]
 
 @pytest.fixture(scope="session")
@@ -179,43 +212,63 @@ def fastapi_server():
     before yielding its base URL.
     """
     base_port = 8000
-    server_url = f'http://127.0.0.1:{base_port}/'
-
+    
     # Check if port is free; if not, pick an available port
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if s.connect_ex(('127.0.0.1', base_port)) == 0:
+            logger.info(f"Port {base_port} is in use, finding another...")
             base_port = find_available_port()
-            server_url = f'http://127.0.0.1:{base_port}/'
-
+    
+    server_url = f'http://127.0.0.1:{base_port}/'
     logger.info(f"Starting FastAPI server on port {base_port}...")
 
+    # Start the server process
     process = subprocess.Popen(
-        ['uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(base_port)],
+        ['uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(base_port), '--log-level', 'error'],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        cwd='.'  # ensure the working directory is set correctly
+        cwd='.'
     )
 
-    # IMPORTANT: Use the /health endpoint for the check!
-    health_url = f"{server_url}health"
-    if not wait_for_server(health_url, timeout=30):
-        stderr = process.stderr.read()
-        logger.error(f"Server failed to start. Uvicorn error: {stderr}")
-        process.terminate()
-        raise ServerStartupError(f"Failed to start test server on {health_url}")
-
-    logger.info(f"Test server running on {server_url}.")
-    yield server_url
-
-    logger.info("Stopping test server...")
-    process.terminate()
     try:
-        process.wait(timeout=5)
-        logger.info("Test server stopped.")
-    except subprocess.TimeoutExpired:
-        process.kill()
-        logger.warning("Test server forcefully stopped.")
+        # Give the process a moment to start
+        time.sleep(3)
+        
+        # Check if process is still running
+        if process.poll() is not None:
+            stdout, stderr = process.communicate(timeout=2)
+            logger.error(f"Server failed to start. Exit code: {process.returncode}")
+            logger.error(f"Stdout: {stdout}")
+            logger.error(f"Stderr: {stderr}")
+            raise ServerStartupError(f"Server process terminated immediately: {stderr}")
+
+        # Use the /health endpoint for the check
+        health_url = f"{server_url}health"
+        if not wait_for_server(health_url, timeout=30):
+            stdout, stderr = process.communicate(timeout=2)
+            logger.error(f"Server health check failed")
+            logger.error(f"Stdout: {stdout}")
+            logger.error(f"Stderr: {stderr}")
+            process.terminate()
+            raise ServerStartupError(f"Failed to start test server on {health_url}")
+
+        logger.info(f"Test server running successfully on {server_url}")
+        yield server_url
+
+    finally:
+        logger.info("Stopping test server...")
+        # Try graceful shutdown first
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+            logger.info("Test server stopped gracefully.")
+        except subprocess.TimeoutExpired:
+            logger.warning("Test server didn't stop gracefully, forcing...")
+            process.kill()
+            process.wait()
+            logger.info("Test server killed.")
 
 # ======================================================================================
 # Playwright Fixtures for UI Testing
@@ -226,7 +279,13 @@ def browser_context():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             headless=True,
-            args=['--no-sandbox', '--disable-dev-shm-usage']
+            args=[
+                '--no-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-gpu',
+                '--disable-software-rasterizer',
+                '--disable-extensions'
+            ]
         )
         logger.info("Playwright browser launched.")
         try:
@@ -243,16 +302,28 @@ def page(browser_context: Browser):
     """
     context = browser_context.new_context(
         viewport={'width': 1920, 'height': 1080},
-        ignore_https_errors=True
+        ignore_https_errors=True,
+        java_script_enabled=True
     )
     page = context.new_page()
+    
+    # Set longer timeout for CI environments
+    page.set_default_timeout(60000)  # 60 seconds
+    page.set_default_navigation_timeout(60000)  # 60 seconds for navigation
+    
     logger.info("New browser page created.")
     try:
         yield page
     finally:
         logger.info("Closing browser page and context.")
-        page.close()
-        context.close()
+        try:
+            page.close()
+        except Exception as e:
+            logger.warning(f"Error closing page: {e}")
+        try:
+            context.close()
+        except Exception as e:
+            logger.warning(f"Error closing context: {e}")
 
 # ======================================================================================
 # Pytest Command-Line Options
